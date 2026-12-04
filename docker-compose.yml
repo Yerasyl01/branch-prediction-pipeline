@@ -1,0 +1,89 @@
+services:
+  # MongoDB Database
+  mongodb:
+    image: mongo:8.3.4
+    container_name: batch-prediction-mongodb
+    restart: unless-stopped
+    environment:
+      MONGO_INITDB_DATABASE: hh_etl
+    volumes:
+      - mongodb_data:/data/db
+      # Mount host data directory for importing (input files only)
+      - ./data/hh_etl.hh_raw_vacancies.json:/import/hh_etl.hh_raw_vacancies.json:ro
+      - ./data/hh_etl.hh_employer_industries.json:/import/hh_etl.hh_employer_industries.json:ro
+    ports:
+      - "27017:27017"
+    healthcheck:
+      test: echo 'db.runCommand("ping").ok' | mongosh localhost:27017/test --quiet
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    networks:
+      - batch-prediction-network
+
+  # Batch Prediction Pipeline
+  batch-prediction:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: batch-prediction-pipeline
+    restart: unless-stopped
+    environment:
+      - MONGO_URI=mongodb://mongodb:27017/
+      - DB_NAME=hh_etl
+      - LOG_LEVEL=INFO
+    env_file:
+      - .env
+    volumes:
+      - ./models:/app/models
+      - ./data:/app/data
+      - ./logs:/app/logs
+      - ./notebooks:/app/notebooks
+    depends_on:
+      mongodb:
+        condition: service_healthy
+    networks:
+      - batch-prediction-network
+    # Optional: Add health check for the pipeline
+    healthcheck:
+      test: ["CMD", "python", "-c", "from src.database import db_manager; db_manager.get_prediction_stats(); print('OK')"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+
+  # Optional: Jupyter Lab for notebook access
+  jupyter:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: batch-prediction-jupyter
+    restart: unless-stopped
+    command: jupyter lab --ip=0.0.0.0 --port=8888 --no-browser --allow-root --NotebookApp.token='' --NotebookApp.password=''
+    environment:
+      - MONGO_URI=mongodb://mongodb:27017/
+      - DB_NAME=hh_etl
+    env_file:
+      - .env
+    volumes:
+      - ./models:/app/models
+      - ./data:/app/data
+      - ./logs:/app/logs
+      - ./notebooks:/app/notebooks
+    ports:
+      - "8888:8888"
+    depends_on:
+      mongodb:
+        condition: service_healthy
+    networks:
+      - batch-prediction-network
+    profiles:
+      - analysis  # Run with: docker-compose --profile analysis up
+
+volumes:
+  mongodb_data:
+
+networks:
+  batch-prediction-network:
+    driver: bridge
